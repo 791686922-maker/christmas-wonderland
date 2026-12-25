@@ -1,0 +1,330 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Canvas } from '@react-three/fiber';
+import * as THREE from 'three';
+import { THEMES, THEME_ORDER, type ThemeKey } from './themes';
+import { SceneExperience } from './components/SceneExperience';
+import { GestureController, type GestureCommand } from './components/GestureController';
+import { musicBox } from './utils/musicBox';
+
+function SparkIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z" />
+    </svg>
+  );
+}
+
+function TreeIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 3l5 7h-3l4 6h-4l3 4H7l3-4H6l4-6H7l5-7z" />
+    </svg>
+  );
+}
+
+function FireworkIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8" />
+    </svg>
+  );
+}
+
+function HandIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M18 11V6a2 2 0 0 0-4 0v4" />
+      <path d="M14 10V4a2 2 0 0 0-4 0v6" />
+      <path d="M10 10.5V5a2 2 0 0 0-4 0v9" />
+      <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-6.9-3.9L3.5 14a2 2 0 0 1 3.3-2.2L8 13" />
+    </svg>
+  );
+}
+
+function MusicIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 18V5l12-2v13" />
+      <circle cx="6" cy="18" r="3" />
+      <circle cx="18" cy="16" r="3" />
+    </svg>
+  );
+}
+
+function EyeOffIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+export default function App() {
+  const [isFormed, setIsFormed] = useState(true);
+  const [themeKey, setThemeKey] = useState<ThemeKey>('emerald');
+  const [fireworkTrigger, setFireworkTrigger] = useState(0);
+  const [gestureEnabled, setGestureEnabled] = useState(false);
+  const [showGesturePanel, setShowGesturePanel] = useState(true);
+  const [musicPlaying, setMusicPlaying] = useState(false);
+  const [immersive, setImmersive] = useState(false);
+
+  const [toast, setToast] = useState<{ text: string; visible: boolean }>({
+    text: '',
+    visible: false,
+  });
+  const toastTimerRef = useRef<number | null>(null);
+
+  const handMotionRef = useRef({ yaw: 0, pitch: 0, active: false });
+  const theme = THEMES[themeKey];
+
+  const showToast = useCallback((text: string) => {
+    setToast({ text, visible: true });
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((prev) => ({ ...prev, visible: false }));
+    }, 2200);
+  }, []);
+
+  const cycleTheme = useCallback(() => {
+    setThemeKey((prev) => {
+      const idx = THEME_ORDER.indexOf(prev);
+      const nextKey = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
+      showToast(`主题 · ${THEMES[nextKey].name}`);
+      return nextKey;
+    });
+  }, [showToast]);
+
+  const triggerFireworks = useCallback(() => {
+    setFireworkTrigger((c) => c + 1);
+    musicBox.playFireworkSfx();
+  }, []);
+
+  const handleGestureCommand = useCallback(
+    (cmd: GestureCommand, label: string) => {
+      if (cmd === 'FORM') {
+        setIsFormed(true);
+        musicBox.playMagicChime(true);
+        showToast(label);
+      } else if (cmd === 'DISPERSE') {
+        setIsFormed(false);
+        musicBox.playMagicChime(false);
+        showToast(label);
+      } else if (cmd === 'FIREWORKS') {
+        setFireworkTrigger((c) => c + 1);
+        musicBox.playFireworkSfx();
+        showToast(label);
+      } else if (cmd === 'NEXT_THEME') {
+        cycleTheme();
+      }
+    },
+    [cycleTheme, showToast]
+  );
+
+  const toggleMusic = useCallback(async () => {
+    if (musicBox.isPlaying()) {
+      musicBox.stop(true);
+      showToast('音乐已静音');
+      return;
+    }
+    const ok = await musicBox.start(true);
+    if (ok) {
+      showToast('圣诞音乐已开启');
+    }
+  }, [showToast]);
+
+  const toggleGesture = useCallback(() => {
+    setGestureEnabled((prev) => {
+      if (!prev) {
+        setShowGesturePanel(true);
+        return true;
+      }
+      if (!showGesturePanel) {
+        setShowGesturePanel(true);
+        return true;
+      }
+      showToast('已关闭隔空手势');
+      return false;
+    });
+  }, [showGesturePanel, showToast]);
+
+  // 订阅音频真实播放状态 + 启动自动播放与首次交互解锁
+  useEffect(() => {
+    const unsub = musicBox.subscribe((playing) => {
+      setMusicPlaying(playing);
+    });
+
+    void musicBox.start(false);
+
+    const handleFirstInteraction = (e: Event) => {
+      // 如果用户正要点音乐开关按钮本身，交给按钮事件处理避免状态打架
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-music-toggle="true"]')) return;
+      void musicBox.unlockOnInteraction();
+    };
+
+    window.addEventListener('pointerdown', handleFirstInteraction, { passive: true });
+    window.addEventListener('keydown', handleFirstInteraction, { passive: true });
+
+    return () => {
+      unsub();
+      window.removeEventListener('pointerdown', handleFirstInteraction);
+      window.removeEventListener('keydown', handleFirstInteraction);
+      musicBox.stop(false);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && immersive) {
+        setImmersive(false);
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        setIsFormed((v) => {
+          const next = !v;
+          musicBox.playMagicChime(next);
+          return next;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [immersive]);
+
+  return (
+    <div
+      className="app-root"
+      style={
+        {
+          '--accent-primary': theme.accentHex,
+          '--accent-secondary': theme.accentSecondary,
+          '--accent-border': theme.accentBorder,
+        } as React.CSSProperties
+      }
+    >
+      {/* 3D 全屏画布（双击放烟花，拖拽旋转，滚轮缩放） */}
+      <div
+        className="canvas-layer"
+        onDoubleClick={() => {
+          triggerFireworks();
+          showToast('圣诞烟花绽放');
+        }}
+      >
+        <Canvas
+          dpr={[1, 2]}
+          gl={{
+            antialias: true,
+            toneMapping: THREE.ACESFilmicToneMapping,
+            toneMappingExposure: 1.06,
+          }}
+        >
+          <SceneExperience
+            theme={theme}
+            isFormed={isFormed}
+            fireworkTrigger={fireworkTrigger}
+            handMotionRef={handMotionRef}
+          />
+        </Canvas>
+      </div>
+
+      {/* 顶部克制优雅的节日标题 */}
+      <header className={`hero-header ${immersive ? 'hidden' : ''}`}>
+        <h1 className="hero-title">MERRY CHRISTMAS</h1>
+        <div className="hero-divider" />
+      </header>
+
+      {/* 动态手势/交互反馈提示 */}
+      <div className={`gesture-toast ${toast.visible ? '' : 'hidden'}`}>{toast.text}</div>
+
+      {/* AI 隔空手势控制器 */}
+      <GestureController
+        enabled={gestureEnabled}
+        showPanel={showGesturePanel && !immersive}
+        onHidePanel={() => {
+          setShowGesturePanel(false);
+          showToast('手势仍在后台生效');
+        }}
+        onCommand={handleGestureCommand}
+        handMotionRef={handMotionRef}
+      />
+
+      {/* 底部居中极简磨砂玻璃控制条 */}
+      <nav className={`control-dock ${immersive ? 'hidden' : ''}`} aria-label="圣诞树控制栏">
+        <button
+          type="button"
+          className="dock-btn primary"
+          onClick={() => {
+            setIsFormed((v) => {
+              const next = !v;
+              musicBox.playMagicChime(next);
+              showToast(next ? '万星归树' : '星云绽放');
+              return next;
+            });
+          }}
+        >
+          {isFormed ? <SparkIcon /> : <TreeIcon />}
+          <span>{isFormed ? '星云绽放' : '聚合成树'}</span>
+        </button>
+
+        <div className="dock-sep" />
+
+        <button type="button" className="dock-btn" onClick={cycleTheme}>
+          <span className="theme-dot" style={{ background: theme.accentHex, color: theme.accentHex }} />
+          <span>{theme.name}</span>
+        </button>
+
+        <button
+          type="button"
+          className="dock-btn"
+          onClick={() => {
+            triggerFireworks();
+            showToast('圣诞烟花绽放');
+          }}
+        >
+          <FireworkIcon />
+          <span>烟花</span>
+        </button>
+
+        <button
+          type="button"
+          className={`dock-btn ${gestureEnabled ? 'active' : ''}`}
+          onClick={toggleGesture}
+        >
+          <HandIcon />
+          <span>{gestureEnabled ? (showGesturePanel ? '关闭手势' : '显示手势') : '隔空手势'}</span>
+        </button>
+
+        <button
+          type="button"
+          data-music-toggle="true"
+          className={`dock-btn ${musicPlaying ? 'active' : ''}`}
+          onClick={() => {
+            void toggleMusic();
+          }}
+        >
+          <MusicIcon />
+          <span>{musicPlaying ? '静音' : '音乐'}</span>
+        </button>
+
+        <div className="dock-sep" />
+
+        <button type="button" className="dock-btn" onClick={() => setImmersive(true)}>
+          <EyeOffIcon />
+          <span>纯净观景</span>
+        </button>
+      </nav>
+
+      {/* 纯净模式恢复按钮 */}
+      {immersive && (
+        <button type="button" className="wake-btn" onClick={() => setImmersive(false)}>
+          显示菜单
+        </button>
+      )}
+    </div>
+  );
+}
