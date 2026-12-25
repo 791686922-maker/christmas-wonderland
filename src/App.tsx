@@ -1,11 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import * as THREE from 'three';
 import { THEMES, THEME_ORDER, type ThemeKey } from './themes';
 import { SceneExperience } from './components/SceneExperience';
-import { GestureController, type GestureCommand } from './components/GestureController';
+import type { GestureCommand } from './components/GestureController';
 import { musicBox } from './utils/musicBox';
 import { detectMobileDevice } from './utils/device';
+
+// 仅在用户点击「隔空手势」时才按需下载 MediaPipe 手势识别库，极大加快首屏打开速度
+const GestureController = lazy(() =>
+  import('./components/GestureController').then((m) => ({ default: m.GestureController }))
+);
 
 function SparkIcon() {
   return (
@@ -276,18 +281,22 @@ export default function App() {
       {/* 动态手势/交互反馈提示 */}
       <div className={`gesture-toast ${toast.visible ? '' : 'hidden'}`}>{toast.text}</div>
 
-      {/* AI 隔空手势控制器 */}
-      <GestureController
-        enabled={gestureEnabled}
-        showPanel={showGesturePanel && !immersive}
-        isMobile={isMobile}
-        onHidePanel={() => {
-          setShowGesturePanel(false);
-          showToast('手势仍在后台生效');
-        }}
-        onCommand={handleGestureCommand}
-        handMotionRef={handMotionRef}
-      />
+      {/* AI 隔空手势控制器（点击开启时才按需加载，不拖慢首屏） */}
+      {gestureEnabled && (
+        <Suspense fallback={null}>
+          <GestureController
+            enabled={gestureEnabled}
+            showPanel={showGesturePanel && !immersive}
+            isMobile={isMobile}
+            onHidePanel={() => {
+              setShowGesturePanel(false);
+              showToast('手势仍在后台生效');
+            }}
+            onCommand={handleGestureCommand}
+            handMotionRef={handMotionRef}
+          />
+        </Suspense>
+      )}
 
       {/* 底部磨砂玻璃控制栏（桌面端单排胶囊，手机端自动变为不裁切的 2×3 精致面板） */}
       <nav className={`control-dock ${immersive ? 'hidden' : ''}`} aria-label="圣诞树控制栏">
