@@ -6,6 +6,7 @@ export type GestureCommand = 'FORM' | 'DISPERSE' | 'FIREWORKS' | 'NEXT_THEME';
 interface GestureControllerProps {
   enabled: boolean;
   showPanel: boolean;
+  isMobile?: boolean;
   onHidePanel: () => void;
   onCommand: (cmd: GestureCommand, label: string) => void;
   handMotionRef: React.MutableRefObject<{ yaw: number; pitch: number; active: boolean }>;
@@ -21,6 +22,7 @@ const GESTURE_LABELS: Record<string, string> = {
 export function GestureController({
   enabled,
   showPanel,
+  isMobile = false,
   onHidePanel,
   onCommand,
   handMotionRef,
@@ -100,7 +102,9 @@ export function GestureController({
         }
 
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 480 }, height: { ideal: 360 }, facingMode: 'user' },
+          video: isMobile
+            ? { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' }
+            : { width: { ideal: 480 }, height: { ideal: 360 }, facingMode: 'user' },
           audio: false,
         });
 
@@ -118,14 +122,22 @@ export function GestureController({
         setStatusText('已就绪 · 请向镜头展示手势');
 
         let lastVideoTime = -1;
+        let lastInferAt = 0;
+        const inferIntervalMs = isMobile ? 55 : 0;
 
         const loop = () => {
           if (cancelled || !recognizer || !videoRef.current) return;
           const v = videoRef.current;
+          const now = performance.now();
 
-          if (v.readyState >= 2 && v.videoWidth > 0 && v.currentTime !== lastVideoTime) {
+          if (
+            v.readyState >= 2 &&
+            v.videoWidth > 0 &&
+            v.currentTime !== lastVideoTime &&
+            now - lastInferAt >= inferIntervalMs
+          ) {
             lastVideoTime = v.currentTime;
-            const now = performance.now();
+            lastInferAt = now;
             const results = recognizer.recognizeForVideo(v, now);
 
             // 绘制摄像头小窗骨架预览
@@ -242,7 +254,7 @@ export function GestureController({
         recognizer.close();
       }
     };
-  }, [enabled, handMotionRef]);
+  }, [enabled, handMotionRef, isMobile]);
 
   if (!enabled) return null;
 

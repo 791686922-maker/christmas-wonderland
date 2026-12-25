@@ -6,6 +6,7 @@ import type { TreeTheme } from '../themes';
 interface ChristmasTreeProps {
   theme: TreeTheme;
   isFormed: boolean;
+  isMobile?: boolean;
 }
 
 export const TREE_HEIGHT = 23.8;
@@ -265,7 +266,7 @@ const orbitalFragmentShader = /* glsl */ `
   }
 `;
 
-export function ChristmasTree({ theme, isFormed }: ChristmasTreeProps) {
+export function ChristmasTree({ theme, isFormed, isMobile = false }: ChristmasTreeProps) {
   const progressRef = useRef(isFormed ? 1 : 0);
 
   const foliageMatRef = useRef<THREE.ShaderMaterial>(null);
@@ -303,9 +304,10 @@ export function ChristmasTree({ theme, isFormed }: ChristmasTreeProps) {
     []
   );
 
-  // 1. 42,000 颗多层松枝粒子
+  // 1. 多层松枝粒子（桌面端 42,000 颗；移动端精选 22,000 颗略饱满微粒，帧率翻倍且不失华丽）
   const foliageGeometry = useMemo(() => {
-    const count = 42000;
+    const count = isMobile ? 22000 : 42000;
+    const sizeBoost = isMobile ? 1.24 : 1.0;
     const galaxyPos = new Float32Array(count * 3);
     const treePos = new Float32Array(count * 3);
     const shells = new Float32Array(count);
@@ -333,7 +335,7 @@ export function ChristmasTree({ theme, isFormed }: ChristmasTreeProps) {
 
       shells[i] = shell;
       randoms[i] = Math.random();
-      sizes[i] = 0.75 + Math.pow(Math.random(), 2.0) * 1.5;
+      sizes[i] = (0.75 + Math.pow(Math.random(), 2.0) * 1.5) * sizeBoost;
     }
 
     const geo = new THREE.BufferGeometry();
@@ -343,11 +345,12 @@ export function ChristmasTree({ theme, isFormed }: ChristmasTreeProps) {
     geo.setAttribute('aRandom', new THREE.BufferAttribute(randoms, 1));
     geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
     return geo;
-  }, []);
+  }, [isMobile]);
 
-  // 2. 三螺旋流光丝带 (4,200 颗流萤)
+  // 2. 三螺旋流光丝带
   const ribbonGeometry = useMemo(() => {
-    const count = 4200;
+    const count = isMobile ? 2500 : 4200;
+    const sizeBoost = isMobile ? 1.18 : 1.0;
     const galaxyPos = new Float32Array(count * 3);
     const treePos = new Float32Array(count * 3);
     const ts = new Float32Array(count);
@@ -373,7 +376,7 @@ export function ChristmasTree({ theme, isFormed }: ChristmasTreeProps) {
       treePos[i * 3 + 2] = Math.sin(theta) * (baseR + jitterR);
 
       ts[i] = t;
-      sizes[i] = 0.88 + Math.random() * 1.4;
+      sizes[i] = (0.88 + Math.random() * 1.4) * sizeBoost;
     }
 
     const geo = new THREE.BufferGeometry();
@@ -382,7 +385,7 @@ export function ChristmasTree({ theme, isFormed }: ChristmasTreeProps) {
     geo.setAttribute('aT', new THREE.BufferAttribute(ts, 1));
     geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
     return geo;
-  }, []);
+  }, [isMobile]);
 
   // 2.5 环绕树身的梦幻星尘轨道光环 (750 颗缓旋魔法金尘)
   const orbitalGeometry = useMemo(() => {

@@ -7,6 +7,7 @@ import { GROUND_Y } from './ChristmasTree';
 interface AuroraSkyProps {
   theme: TreeTheme;
   isFormed: boolean;
+  isMobile?: boolean;
 }
 
 const skyVertexShader = /* glsl */ `
@@ -174,7 +175,7 @@ const snowFragmentShader = /* glsl */ `
   }
 `;
 
-export function AuroraSky({ theme, isFormed }: AuroraSkyProps) {
+export function AuroraSky({ theme, isFormed, isMobile = false }: AuroraSkyProps) {
   const skyMatRef = useRef<THREE.ShaderMaterial>(null);
   const auroraMat1Ref = useRef<THREE.ShaderMaterial>(null);
   const auroraMat2Ref = useRef<THREE.ShaderMaterial>(null);
@@ -249,7 +250,7 @@ export function AuroraSky({ theme, isFormed }: AuroraSkyProps) {
   );
 
   const starGeometry = useMemo(() => {
-    const count = 3200;
+    const count = isMobile ? 1600 : 3200;
     const positions = new Float32Array(count * 3);
     const sizes = new Float32Array(count);
     const phases = new Float32Array(count);
@@ -270,10 +271,10 @@ export function AuroraSky({ theme, isFormed }: AuroraSkyProps) {
     geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
     geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
     return geo;
-  }, []);
+  }, [isMobile]);
 
   const snowGeometry = useMemo(() => {
-    const count = 2000;
+    const count = isMobile ? 1100 : 2000;
     const positions = new Float32Array(count * 3);
     const speeds = new Float32Array(count);
     const drifts = new Float32Array(count);
@@ -295,7 +296,7 @@ export function AuroraSky({ theme, isFormed }: AuroraSkyProps) {
     geo.setAttribute('aDrift', new THREE.BufferAttribute(drifts, 1));
     geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
     return geo;
-  }, []);
+  }, [isMobile]);
 
   const auroraGeometry = useMemo(() => {
     const geo = new THREE.PlaneGeometry(115, 28, 72, 16);

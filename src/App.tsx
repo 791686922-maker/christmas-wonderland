@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import * as THREE from 'three';
 import { THEMES, THEME_ORDER, type ThemeKey } from './themes';
 import { SceneExperience } from './components/SceneExperience';
 import { GestureController, type GestureCommand } from './components/GestureController';
 import { musicBox } from './utils/musicBox';
+import { detectMobileDevice } from './utils/device';
 
 function SparkIcon() {
   return (
@@ -61,6 +62,8 @@ function EyeOffIcon() {
 }
 
 export default function App() {
+  const isMobile = useMemo(() => detectMobileDevice(), []);
+
   const [isFormed, setIsFormed] = useState(true);
   const [themeKey, setThemeKey] = useState<ThemeKey>('emerald');
   const [fireworkTrigger, setFireworkTrigger] = useState(0);
@@ -74,6 +77,8 @@ export default function App() {
     visible: false,
   });
   const toastTimerRef = useRef<number | null>(null);
+  const lastTapRef = useRef<{ time: number; x: number; y: number }>({ time: 0, x: 0, y: 0 });
+  const pointerDownPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const handMotionRef = useRef({ yaw: 0, pitch: 0, active: false });
   const theme = THEMES[themeKey];
@@ -150,7 +155,7 @@ export default function App() {
     });
   }, [showGesturePanel, showToast]);
 
-  // 订阅音频真实播放状态 + 启动自动播放与首次交互解锁
+  // 订阅音频真实状态 + 桌面/iOS/微信交互自动解锁
   useEffect(() => {
     const unsub = musicBox.subscribe((playing) => {
       setMusicPlaying(playing);
@@ -159,18 +164,19 @@ export default function App() {
     void musicBox.start(false);
 
     const handleFirstInteraction = (e: Event) => {
-      // 如果用户正要点音乐开关按钮本身，交给按钮事件处理避免状态打架
       const target = e.target as HTMLElement | null;
       if (target?.closest?.('[data-music-toggle="true"]')) return;
       void musicBox.unlockOnInteraction();
     };
 
     window.addEventListener('pointerdown', handleFirstInteraction, { passive: true });
+    window.addEventListener('touchend', handleFirstInteraction, { passive: true });
     window.addEventListener('keydown', handleFirstInteraction, { passive: true });
 
     return () => {
       unsub();
       window.removeEventListener('pointerdown', handleFirstInteraction);
+      window.removeEventListener('touchend', handleFirstInteraction);
       window.removeEventListener('keydown', handleFirstInteraction);
       musicBox.stop(false);
       if (toastTimerRef.current !== null) {
@@ -196,6 +202,35 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [immersive]);
 
+  // 兼容手机端与桌面端的画布双击放烟花（不干扰拖拽旋转和双指缩放）
+  const handleCanvasPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (!e.isPrimary) return;
+    pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
+  }, []);
+
+  const handleCanvasPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!e.isPrimary) return;
+      const moveDist = Math.hypot(
+        e.clientX - pointerDownPosRef.current.x,
+        e.clientY - pointerDownPosRef.current.y
+      );
+      if (moveDist > 16) return;
+
+      const now = performance.now();
+      const prev = lastTapRef.current;
+      const tapDist = Math.hypot(e.clientX - prev.x, e.clientY - prev.y);
+      if (now - prev.time < 340 && tapDist < 36) {
+        lastTapRef.current = { time: 0, x: 0, y: 0 };
+        triggerFireworks();
+        showToast('圣诞烟花绽放');
+      } else {
+        lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+      }
+    },
+    [triggerFireworks, showToast]
+  );
+
   return (
     <div
       className="app-root"
@@ -207,18 +242,17 @@ export default function App() {
         } as React.CSSProperties
       }
     >
-      {/* 3D 全屏画布（双击放烟花，拖拽旋转，滚轮缩放） */}
+      {/* 3D 全屏画布（单指拖拽旋转、双指捏合缩放、双击放烟花） */}
       <div
         className="canvas-layer"
-        onDoubleClick={() => {
-          triggerFireworks();
-          showToast('圣诞烟花绽放');
-        }}
+        onPointerDown={handleCanvasPointerDown}
+        onPointerUp={handleCanvasPointerUp}
       >
         <Canvas
-          dpr={[1, 2]}
+          dpr={isMobile ? [1, 1.5] : [1, 2]}
           gl={{
-            antialias: true,
+            antialias: !isMobile,
+            powerPreference: 'high-performance',
             toneMapping: THREE.ACESFilmicToneMapping,
             toneMappingExposure: 1.06,
           }}
@@ -226,6 +260,7 @@ export default function App() {
           <SceneExperience
             theme={theme}
             isFormed={isFormed}
+            isMobile={isMobile}
             fireworkTrigger={fireworkTrigger}
             handMotionRef={handMotionRef}
           />
@@ -245,6 +280,7 @@ export default function App() {
       <GestureController
         enabled={gestureEnabled}
         showPanel={showGesturePanel && !immersive}
+        isMobile={isMobile}
         onHidePanel={() => {
           setShowGesturePanel(false);
           showToast('手势仍在后台生效');
@@ -253,7 +289,7 @@ export default function App() {
         handMotionRef={handMotionRef}
       />
 
-      {/* 底部居中极简磨砂玻璃控制条 */}
+      {/* 底部磨砂玻璃控制栏（桌面端单排胶囊，手机端自动变为不裁切的 2×3 精致面板） */}
       <nav className={`control-dock ${immersive ? 'hidden' : ''}`} aria-label="圣诞树控制栏">
         <button
           type="button"

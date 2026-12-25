@@ -218,6 +218,12 @@ class ChristmasMusicBox {
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
+      // iOS Safari / 微信内置浏览器需要播放一个 1 采样静音 buffer 以彻底唤醒硬件音频输出
+      const silentBuf = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = silentBuf;
+      src.connect(ctx.destination);
+      src.start(0);
     } catch {
       // 浏览器拦截了无交互自动播放，等待后续手势解锁
     }

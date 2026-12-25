@@ -1,5 +1,5 @@
-import { useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useEffect, useRef } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
 import { Environment, Lightformer, OrbitControls, PerspectiveCamera } from '@react-three/drei';
 import { Bloom, EffectComposer, Vignette } from '@react-three/postprocessing';
 import * as THREE from 'three';
@@ -13,6 +13,7 @@ import { Fireworks } from './Fireworks';
 interface SceneExperienceProps {
   theme: TreeTheme;
   isFormed: boolean;
+  isMobile: boolean;
   fireworkTrigger: number;
   handMotionRef: React.MutableRefObject<{ yaw: number; pitch: number; active: boolean }>;
 }
@@ -20,14 +21,47 @@ interface SceneExperienceProps {
 export function SceneExperience({
   theme,
   isFormed,
+  isMobile,
   fireworkTrigger,
   handMotionRef,
 }: SceneExperienceProps) {
+  const { size, camera } = useThree();
   const controlsRef = useRef<OrbitControlsImpl>(null);
   const keyLightRef = useRef<THREE.DirectionalLight>(null);
   const rimLightRef = useRef<THREE.PointLight>(null);
   const tmpKeyColor = useRef(new THREE.Color());
   const tmpRimColor = useRef(new THREE.Color());
+  const lastPortraitRef = useRef<boolean | null>(null);
+
+  const aspect = size.width / Math.max(size.height, 1);
+  const isPortrait = aspect < 0.92;
+
+  // 横竖屏切换或首次加载时，自动将相机调整到最适合当前比例的黄金构图机位
+  useEffect(() => {
+    if (lastPortraitRef.current === isPortrait) return;
+    lastPortraitRef.current = isPortrait;
+
+    const persp = camera as THREE.PerspectiveCamera;
+    if (isPortrait) {
+      // 手机竖屏：略微增大视场角并后撤机位，让整棵大树、礼盒山、小火车、雪人与驯鹿雪橇完整入画
+      const narrowBoost = THREE.MathUtils.clamp((0.62 - aspect) * 28, 0, 10);
+      persp.fov = 51;
+      persp.position.set(0, 7.2, 62 + narrowBoost);
+      persp.updateProjectionMatrix();
+      if (controlsRef.current) {
+        controlsRef.current.target.set(0, -0.4, 0);
+        controlsRef.current.update();
+      }
+    } else {
+      persp.fov = 43;
+      persp.position.set(0, 5.4, 49.5);
+      persp.updateProjectionMatrix();
+      if (controlsRef.current) {
+        controlsRef.current.target.set(0, 1.35, 0);
+        controlsRef.current.update();
+      }
+    }
+  }, [isPortrait, aspect, camera]);
 
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
@@ -63,28 +97,35 @@ export function SceneExperience({
 
   return (
     <>
-      {/* 宏伟电影级黄金构图：顶部与标题完美留白，圣诞树雄伟居中，前方完整露出蒸汽小火车、暖灯木屋与雪人 */}
-      <PerspectiveCamera makeDefault position={[0, 5.4, 49.5]} fov={43} near={0.5} far={340} />
+      <PerspectiveCamera
+        makeDefault
+        position={isPortrait ? [0, 7.2, 66] : [0, 5.4, 49.5]}
+        fov={isPortrait ? 51 : 43}
+        near={0.5}
+        far={360}
+      />
 
       <OrbitControls
         ref={controlsRef}
         enablePan={false}
         enableDamping
-        dampingFactor={0.055}
-        minDistance={18}
-        maxDistance={76}
+        dampingFactor={0.06}
+        rotateSpeed={isMobile ? 0.78 : 0.95}
+        zoomSpeed={isMobile ? 0.85 : 1.0}
+        minDistance={isPortrait ? 22 : 18}
+        maxDistance={isPortrait ? 96 : 76}
         minPolarAngle={Math.PI * 0.18}
         maxPolarAngle={Math.PI * 0.54}
         autoRotate
         autoRotateSpeed={isFormed ? 0.42 : 0.32}
-        target={[0, 1.35, 0]}
+        target={isPortrait ? [0, -0.4, 0] : [0, 1.35, 0]}
       />
 
-      {/* 柔和远景空气雾，让远方雪丘与极光夜空无缝融为一体 */}
-      <fog attach="fog" args={[theme.skyTop, 62, 148]} />
+      {/* 柔和远景空气雾 */}
+      <fog attach="fog" args={[theme.skyTop, isPortrait ? 78 : 62, isPortrait ? 175 : 148]} />
 
       {/* 柔和棚拍级本地环境贴图 */}
-      <Environment resolution={256} frames={1}>
+      <Environment resolution={isMobile ? 128 : 256} frames={1}>
         <Lightformer
           form="ring"
           intensity={1.55}
@@ -135,19 +176,19 @@ export function SceneExperience({
       <pointLight position={[0, -6, 18]} intensity={20} distance={54} decay={1.7} color="#fff2d6" />
 
       {/* 极光夜空、星海、流星雨、冰雪光环与飘雪 */}
-      <AuroraSky theme={theme} isFormed={isFormed} />
+      <AuroraSky theme={theme} isFormed={isFormed} isMobile={isMobile} />
 
-      {/* 围绕主树的冬夜奇境（起伏雪丘、松林、暖灯木屋、绕树小火车、雪人、路灯、驯鹿雪橇） */}
+      {/* 冬夜奇境 */}
       <WinterWonderland theme={theme} isFormed={isFormed} />
 
-      {/* 更宏伟的高定 3D 圣诞树（树身小礼盒 + 3D 拐杖糖 + 小星星 + 金属球 + 星轨） */}
-      <ChristmasTree theme={theme} isFormed={isFormed} />
+      {/* 宏伟高定 3D 圣诞树 */}
+      <ChristmasTree theme={theme} isFormed={isFormed} isMobile={isMobile} />
 
       {/* 3D 高空烟花 */}
       <Fireworks triggerCount={fireworkTrigger} theme={theme} />
 
-      {/* 克制精致的电影级辉光与柔和暗角 */}
-      <EffectComposer multisampling={4}>
+      {/* 移动端关闭离屏 4x MSAA，极大提升 iOS / 安卓流畅度并防止显存溢出 */}
+      <EffectComposer multisampling={isMobile ? 0 : 4}>
         <Bloom
           luminanceThreshold={0.94}
           luminanceSmoothing={0.28}
