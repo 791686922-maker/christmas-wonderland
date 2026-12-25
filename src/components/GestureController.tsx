@@ -19,6 +19,86 @@ const GESTURE_LABELS: Record<string, string> = {
   Thumb_Up: '👍 切换主题',
 };
 
+const MODEL_CACHE_NAME = 'christmas-gesture-model-v1';
+const MODEL_URL = '/models/gesture_recognizer.task';
+
+/**
+ * 带浏览器持久化缓存与实时进度回调的模型下载器：
+ * 首次下载后存入 Cache Storage，第二次点开手势直接本地秒开零等待
+ */
+async function loadModelBufferWithProgress(
+  onProgress: (pct: number) => void,
+  signal: AbortSignal
+): Promise<Uint8Array> {
+  // 1. 优先读浏览器本地持久化缓存
+  if ('caches' in window) {
+    try {
+      const cache = await caches.open(MODEL_CACHE_NAME);
+      const cached = await cache.match(MODEL_URL);
+      if (cached && cached.ok) {
+        onProgress(100);
+        return new Uint8Array(await cached.arrayBuffer());
+      }
+    } catch {
+      // 隐私模式或受限容器可能禁用了 Cache API，继续走网络拉取
+    }
+  }
+
+  const response = await fetch(MODEL_URL, { signal, cache: 'force-cache' });
+  if (!response.ok) {
+    throw new Error(`模型下载失败 (${response.status})`);
+  }
+
+  const headerBytes = Number(response.headers.get('content-length') || 0);
+  // 浏览器 fetch 流会自动解压 gzip，已知模型解压后精确为 8,373,440 字节，避免进度条提前卡在 99%
+  const expectedBytes = Math.max(headerBytes, 8_373_440);
+  const reader = response.body?.getReader();
+
+  let buffer: Uint8Array;
+  if (!reader) {
+    buffer = new Uint8Array(await response.arrayBuffer());
+    onProgress(100);
+  } else {
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        received += value.byteLength;
+        onProgress(Math.min(99, Math.round((received / expectedBytes) * 100)));
+      }
+    }
+    buffer = new Uint8Array(received);
+    let offset = 0;
+    for (const chunk of chunks) {
+      buffer.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    onProgress(100);
+  }
+
+  // 写入持久化缓存供下次秒开
+  if ('caches' in window) {
+    try {
+      const cache = await caches.open(MODEL_CACHE_NAME);
+      const copy = new Uint8Array(buffer.byteLength);
+      copy.set(buffer);
+      await cache.put(
+        MODEL_URL,
+        new Response(copy.buffer, {
+          headers: { 'content-type': 'application/octet-stream' },
+        })
+      );
+    } catch {
+      // 忽略缓存写入配额失败
+    }
+  }
+
+  return buffer;
+}
+
 export function GestureController({
   enabled,
   showPanel,
@@ -33,7 +113,7 @@ export function GestureController({
   onCommandRef.current = onCommand;
 
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [statusText, setStatusText] = useState('正在唤醒手势识别...');
+  const [statusText, setStatusText] = useState('开启摄像头...');
 
   useEffect(() => {
     if (!enabled) {
@@ -45,6 +125,7 @@ export function GestureController({
     let rafId = 0;
     let stream: MediaStream | null = null;
     let recognizer: GestureRecognizer | null = null;
+    const abortCtrl = new AbortController();
 
     // 帧稳定投票与冷却防抖
     let candidateName = '';
@@ -57,37 +138,75 @@ export function GestureController({
 
     const init = async () => {
       setStatus('loading');
-      setStatusText('加载手势引擎...');
+      setStatusText('开启摄像头...');
 
       try {
-        let vision;
-        try {
-          vision = await FilesetResolver.forVisionTasks('/wasm');
-        } catch {
-          vision = await FilesetResolver.forVisionTasks(
-            'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'
-          );
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('当前浏览器不支持摄像头，请改用 Safari / Chrome');
         }
 
+        let cameraReady = false;
+        let latestPct = 0;
+
+        // 1. 立即并行启动：在用户点击手势有效期内立刻申请摄像头 + 并行拉取 WASM 与模型
+        const cameraPromise = navigator.mediaDevices.getUserMedia({
+          video: isMobile
+            ? { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' }
+            : { width: { ideal: 480 }, height: { ideal: 360 }, facingMode: 'user' },
+          audio: false,
+        });
+
+        const wasmPromise = FilesetResolver.forVisionTasks('/wasm');
+        const modelPromise = loadModelBufferWithProgress((pct) => {
+          latestPct = pct;
+          if (!cancelled && cameraReady) {
+            setStatusText(pct >= 100 ? '初始化手势引擎...' : `下载手势模型 ${pct}%`);
+          }
+        }, abortCtrl.signal);
+
+        // 先等摄像头连上并立即显示实时画面，消除干等焦虑
+        stream = await cameraPromise;
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        const video = videoRef.current;
+        if (video) {
+          video.srcObject = stream;
+          await video.play();
+        }
+
+        cameraReady = true;
+        setStatusText(latestPct >= 100 ? '初始化手势引擎...' : `下载手势模型 ${latestPct}%`);
+
+        // 2. 等待 WASM 运行时和模型二进制并行加载完毕（不重复下载）
+        const [vision, modelBuffer] = await Promise.all([wasmPromise, modelPromise]);
         if (cancelled) return;
 
-        const createWithModel = async (modelAssetPath: string, delegate: 'GPU' | 'CPU') =>
-          GestureRecognizer.createFromOptions(vision, {
-            baseOptions: { modelAssetPath, delegate },
+        setStatusText('初始化手势引擎...');
+
+        // 3. 手机端直接使用稳定的 CPU(WASM) 推理，避免与 Three.js 争夺 WebGL 上下文导致 iOS 卡死
+        const createRecognizer = async (delegate: 'GPU' | 'CPU') => {
+          const bufCopy = new Uint8Array(modelBuffer.byteLength);
+          bufCopy.set(modelBuffer);
+          return GestureRecognizer.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetBuffer: bufCopy,
+              delegate,
+            },
             runningMode: 'VIDEO',
             numHands: 1,
           });
+        };
 
-        try {
-          recognizer = await createWithModel('/models/gesture_recognizer.task', 'GPU');
-        } catch {
+        if (isMobile) {
+          recognizer = await createRecognizer('CPU');
+        } else {
           try {
-            recognizer = await createWithModel('/models/gesture_recognizer.task', 'CPU');
+            recognizer = await createRecognizer('GPU');
           } catch {
-            recognizer = await createWithModel(
-              'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task',
-              'GPU'
-            );
+            recognizer = await createRecognizer('CPU');
           }
         }
 
@@ -96,34 +215,12 @@ export function GestureController({
           return;
         }
 
-        setStatusText('请求摄像头权限...');
-        if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error('当前环境不支持摄像头');
-        }
-
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: isMobile
-            ? { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' }
-            : { width: { ideal: 480 }, height: { ideal: 360 }, facingMode: 'user' },
-          audio: false,
-        });
-
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-
-        const video = videoRef.current;
-        if (!video) return;
-        video.srcObject = stream;
-        await video.play();
-
         setStatus('ready');
         setStatusText('已就绪 · 请向镜头展示手势');
 
         let lastVideoTime = -1;
         let lastInferAt = 0;
-        const inferIntervalMs = isMobile ? 55 : 0;
+        const inferIntervalMs = isMobile ? 65 : 0;
 
         const loop = () => {
           if (cancelled || !recognizer || !videoRef.current) return;
@@ -140,7 +237,6 @@ export function GestureController({
             lastInferAt = now;
             const results = recognizer.recognizeForVideo(v, now);
 
-            // 绘制摄像头小窗骨架预览
             const canvas = canvasRef.current;
             if (canvas) {
               const ctx = canvas.getContext('2d');
@@ -166,9 +262,8 @@ export function GestureController({
               }
             }
 
-            // 手掌空间位移驱动 3D 视角旋转与俯仰
             if (results.landmarks?.length) {
-              const palm = results.landmarks[0][9]; // 中指掌指关节（手心中心）
+              const palm = results.landmarks[0][9];
               const rawYaw = (0.5 - palm.x) * 2.4;
               const rawPitch = (palm.y - 0.5) * 1.4;
               const deadYaw = Math.abs(rawYaw) > 0.16 ? rawYaw : 0;
@@ -190,7 +285,6 @@ export function GestureController({
               };
             }
 
-            // 手势识别与防抖触发
             const topGesture = results.gestures?.[0]?.[0];
             if (topGesture && topGesture.score > 0.52 && GESTURE_LABELS[topGesture.categoryName]) {
               const name = topGesture.categoryName;
@@ -234,17 +328,24 @@ export function GestureController({
 
         rafId = requestAnimationFrame(loop);
       } catch (err) {
-        if (cancelled) return;
+        if (cancelled || abortCtrl.signal.aborted) return;
         const msg = err instanceof Error ? err.message : '无法开启摄像头';
         setStatus('error');
-        setStatusText(msg.includes('Permission') || msg.includes('NotAllowed') ? '未获得摄像头权限' : '手势启动失败，请检查摄像头');
+        if (msg.includes('Permission') || msg.includes('NotAllowed')) {
+          setStatusText('未获得摄像头权限');
+        } else if (msg.includes('NotFound')) {
+          setStatusText('未检测到可用摄像头');
+        } else {
+          setStatusText(msg.length > 26 ? '加载超时，请重试' : msg);
+        }
       }
     };
 
-    init();
+    void init();
 
     return () => {
       cancelled = true;
+      abortCtrl.abort();
       cancelAnimationFrame(rafId);
       handMotionRef.current = { yaw: 0, pitch: 0, active: false };
       if (stream) {
